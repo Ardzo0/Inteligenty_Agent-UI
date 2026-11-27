@@ -7,7 +7,7 @@ from enum import Enum
 class Agenti:
     vzdialenost_ignorovania_kriz = 1.5
     tolerancia = 0.05
-    def __init__(self, sur, uhol):
+    def __init__(self, sur, uhol, vyska, sirka, fov,n_luce):
         self.energia = 10
         self.pozicia = sur
         self.uhol_agent = uhol 
@@ -18,6 +18,13 @@ class Agenti:
         self.w_obluk = math.radians(11)
         self.cielovy_uhol = None
         self.miesto_konca = None
+        self.kratkodoba_pamat = np.full((3,2), -1, dtype=float)
+        self.dlhodoba_pamat = np.zeros((vyska,sirka))
+        self.i = 0
+        self.vek_informacie = 1000
+        self.alfa = (np.arange(n_luce+0.5)) * (fov/n_luce) - fov/2
+        self.zahliadnut_protivnika = np.full((1,2),-1, dtype=float)
+        
     class Pohyb(Enum):#Zoznám pohybov a ich "kódov"
         Dopredu = 8
         OtocenieKUhlu=10
@@ -73,14 +80,37 @@ class Lovec(Agenti):
     range = 8
     trieda =5
     zivot = True
-    uhol_otocenia = math.pi/2
     zastavujuca_vzdialenost = 0.4
     vzdialenost_pokracuj = 1.7
     prah_bok = 0.7
+    
    
     class Specialne_pohyby(Enum):
         Utok = 3
-    
+
+    def protivnik_zhliadnut(self,vysledok_pozorovania):
+        pozorovanie = np.asarray(vysledok_pozorovania)
+        kod = pozorovanie[:,0]
+        vzdialenost = pozorovanie[:,1]
+        
+        luce_zasiahnutia = np.where(kod == 11)[0]
+        theta = self.uhol_agent
+        y_agenta,x_agenta = self.pozicia
+        
+
+        if luce_zasiahnutia.size > 0:
+            k = luce_zasiahnutia[np.argmin(vzdialenost[luce_zasiahnutia])]
+
+            uhol = theta + self.alfa[k]
+            
+            stopa_x = x_agenta + vzdialenost[k] * np.cos(uhol)
+            stopa_y = y_agenta + vzdialenost[k] * np.sin(uhol)
+            
+            self.zahliadnut_protivnika = (stopa_y,stopa_x)
+            self.vek_informacie = 0
+        else: 
+            self.vek_informacie = min(self.vek_informacie + 1, 1000)
+
     def rozhodnutie(self, vysledok_pozorovania):#Táto funkcia obsahuje väčšiu aktivitu AI ako ostatné 
         
         if self.cielovy_uhol is not None:
@@ -167,11 +197,31 @@ class Korist(Agenti):
     range = 18
     trieda = 11
     zivot = True
-    uhol_otocenia = math.pi/2
     zastavujuca_vzdialenost = 0.4
     vzdialenost_pokracuj = 1.7
     prah_bok = 0.7
+
+    def protivnik_zhliadnut(self,vysledok_pozorovania):
+            pozorovanie = np.asarray(vysledok_pozorovania)
+            kod = pozorovanie[:,0]
+            vzdialenost = pozorovanie[:,1]
+            luce_zasiahnutia = np.where(kod == 11)[0]
+            theta = self.uhol_agent
+            y_agenta,x_agenta = self.pozicia
+            
     
+            if luce_zasiahnutia.size > 0:
+                k = luce_zasiahnutia[np.argmin(vzdialenost[luce_zasiahnutia])]
+                uhol = theta + self.afla[k]
+                
+                stopa_x = x_agenta + vzdialenost[k] * np.cos(uhol)
+                stopa_y = y_agenta + vzdialenost[k] * np.sin(uhol)
+                
+                self.protivnik_zhliadnut = (stopa_y,stopa_x)
+                self.vek_informacie = 0
+    
+            else: 
+                self.vek_informacie = min(self.vek_informacie + 1, 1000)
 
     def rozhodnutie(self, vysledok_pozorovania):
         

@@ -14,6 +14,8 @@ class Parametre:
     n_lovec: int 
     n_obet: int 
     seed: int 
+    fov: int
+    n_luce: int
 
 
 #Trieda pre samotne prostredie na vykonavanie simulacie
@@ -25,6 +27,8 @@ class Prostredie:
         self.agents =[]
         self.pocet_lovec = self.parametre.n_lovec 
         self.pocet_obet = self.parametre.n_obet
+        self.pocet_lucov = self.parametre.n_luce
+        self.FOV = self.parametre.fov
         self.reset()
     
     def generacia_prostredia(self):
@@ -46,7 +50,6 @@ class Prostredie:
         self.vyska, self.sirka = self.rozlozenie_prostredia.shape
         #Vytvaranie Prostredia s grid tematikou 
         self.tick = 0
-        
         #Podľa celkového počtu agentov vyberie tabulku nulových polií pomoocu argwhere teraz tam je 2, pretoze testujem custom spawn v strede
         pocet_agentov = self.pocet_lovec + self.pocet_obet
         nulove_polia = np.argwhere(self.rozlozenie_prostredia == 0)
@@ -57,28 +60,28 @@ class Prostredie:
         for poradie,indexy in enumerate(indexy_buniek):
             pozicia = tuple((nulove_polia[indexy]+0.5).tolist())
             if poradie < self.pocet_lovec:
-                self.agents.append(agenti.Lovec(pozicia,uhol=uhlik))
+                self.agents.append(agenti.Lovec(pozicia,uhol=uhlik,vyska = self.vyska,sirka =self.sirka,fov = self.FOV, n_luce=self.pocet_lucov))
             else:
-                self.agents.append(agenti.Korist(pozicia,uhol=uhlik))
+                self.agents.append(agenti.Korist(pozicia,uhol=uhlik,vyska = self.vyska,sirka =self.sirka,fov = self.FOV, n_luce=self.pocet_lucov))
 
     
-    def range_agentov(self,agentus_manus):
+    def range_agentov(self,agent):
         visible=[]
         pozorovatelia = []
 
        
         
-        pocet_rays = 90
-        y_agent,x_agent = agentus_manus.pozicia
+        pocet_rays = self.pocet_lucov
+        y_agent,x_agent = agent.pozicia
         vy,vx,hy,hx = y_agent, x_agent,y_agent,x_agent 
-        uhol = agentus_manus.uhol_agent   
+        uhol = agent.uhol_agent   
         dof,uhol_luca,bunka_x, bunka_y=0,0,0,0
         ray_x,ray_y,y_offset,x_offset=0,0,0,0
         final_distance,pomocne_oznacenie_h,pomocne_oznacenie_v,oznacenie=0,0,0,0
         distH,distV = 1000000,1000000
          
         for agentos in self.agents:
-            if agentos == agentus_manus or not agentos.zivot:
+            if agentos == agent or not agentos.zivot:
                 continue
             else:    
                 y_agentos, x_agentos = agentos.pozicia
@@ -88,7 +91,7 @@ class Prostredie:
             
             pozorovatelia.append((agentos,delta_wy,delta_wx,w2))
        
-        fov = math.radians(180)
+        fov = math.radians(self.FOV)
         for i in range(pocet_rays):
             dof=0
             distH,distV=1000000,1000000
@@ -171,13 +174,13 @@ class Prostredie:
                     ray_x=vx
                     ray_y=vy
                     final_distance = distV
-                    final_distance = max(0, final_distance - agentus_manus.polomer)
+                    final_distance = max(0, final_distance - agent.polomer)
                     oznacenie = pomocne_oznacenie_v
             else:# distH <distV
                     ray_x=hx
                     ray_y=hy    
                     final_distance = distH
-                    final_distance = max(0, final_distance - agentus_manus.polomer)
+                    final_distance = max(0, final_distance - agent.polomer)
                     oznacenie = pomocne_oznacenie_h
 
             for agentos, delta_wy, delta_wx, w2 in pozorovatelia:
@@ -193,7 +196,7 @@ class Prostredie:
                     final_distance = t
                     oznacenie = agentos.trieda
 
-            if final_distance > agentus_manus.range:
+            if final_distance > agent.range:
                     oznacenie =0
                     final_distance = 0
 
@@ -203,21 +206,28 @@ class Prostredie:
 
         return visible
 
-   
+    def zapis(self,agent):
+           y_agenta, x_agenta = agent.pozicia
+           i = agent.i
+           agent.kratkodoba_pamat[i] = (y_agenta,x_agenta)
+           agent.i = (i + 1 )%3      
+    def zapis_navstev(self,agent):
+         y_agenta,x_agenta = agent.pozicia    
+         bunka_y,bunka_x = int(y_agenta), int(x_agenta)
+         agent.dlhodoba_pamat[bunka_y,bunka_x] +=1       
     def krok(self):
         #Faza 1 - Prejde pole vytvorených agentov a načíta pozorovanie pre nich a ich reakcie.
         rozhodnutia = []
         for agent in self.agents:
             pozorovanie = self.range_agentov(agent)
-            print(pozorovanie)
+            agent.protivnik_zhliadnut(pozorovanie)
             akcia = agent.rozhodnutie(pozorovanie)
             rozhodnutia.append((agent,akcia))
-            #print("Agent:",type(agent).__name__,"\n","Príkaz v kodovom tvare:",akcia,"\n""Pozicia:",agent.pozicia)
-            
+            #print("Agent:",type(agent).__name__,"\n","Príkaz v kodovom tvare:",akcia,"\n""Pozicia:",agent.pozicia) 
         #Faza 2 - Sprav skontroluje akciu jednotlivého agenta a či je legalna 
         for agent, akcia in rozhodnutia: 
             self.sprav(agent,akcia)
-        
+            self.zapis(agent), self.zapis_navstev(agent),
         self.tick +=1
 
         
@@ -258,7 +268,7 @@ class Prostredie:
                              y_agent += dy / d *(r-d)
                              x_agent += dx/ d * (r-d)
          return y_agent,x_agent   
-                     
+               
     def sprav(self, agent, action): 
         v,w = 0,0
         v,w = self.rychlosti(agent, action)
