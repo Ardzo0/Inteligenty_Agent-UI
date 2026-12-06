@@ -1,10 +1,47 @@
 from dataclasses import dataclass
-import agenti 
 import numpy as np
 import math
 from mazelib import Maze
 from mazelib.generate.Ellers import Ellers
 import random
+from enum import Enum, auto
+import agenti 
+
+P = agenti.Agenti.Pohyb
+SMERY = [(0,1),(1,0),(0,-1),(-1,0)]
+
+DOSAH_UTOKU = 0.4
+MAX_TIKOV = 1000
+MAX_TIKOV_AKCIE = 60
+EPS_UHOL = 0.02
+MIN_VZ_STARTU = 5.0
+
+R_KROK_LOVEC, R_CHYTENIE, R_UTOK_MIMO = -0.001,1.0,-0.02
+R_KROK_KORIST, R_CHYTENA = 0.001, -1.0
+
+class Odozva(Enum):
+    OK = auto()
+    NELEGALNE = auto()
+    NARAZ = auto()
+    UTOK_POKUS = auto()
+    UTOK_OK = auto()
+    UTOK_MIMO = auto()
+
+PENALIZACIA = {Odozva.NELEGALNE: -0.05, Odozva.NARAZ: -0.01}
+
+class Rezim(Enum):
+    STOJ = auto()
+    DOPREDU = auto()
+    OTOCENIE = auto()
+
+@dataclass
+class Makro:
+    cielovy_uhol: float | None = None
+    miesto_konca: tuple | None = None
+    faktor_v: float = 1.0
+    tiky: int = 0
+    r_acc: float = 0.0
+    ma_prechod: bool = False
 
 @dataclass
 #Trieda pre uchovavanie vstupov potrebnych pre prostredie
@@ -16,19 +53,36 @@ class Parametre:
     seed: int 
     fov: int
     n_luce: int
+    pevne_bludisko: bool = False
 
-
+class Statistika:
+    def __init__(self, okno=100):
+        self.okno = okno
+        self.podiel, self.dlzka, self.r_lovec, self.r_korist = [],[],[],[]
+    def pridaj(self, podiel, dlzka, r_lovec, r_korist):
+        self.podiel.append(podiel); self.dlzka.append(dlzka)
+        self.r_lovec.append(r_lovec); self.r_korist.append(r_korist)    
+    def vypis(self, epizoda):
+        o = self.okno
+        print(f"ep {epizoda}: chytenia {np.mean(self.podiel[-o:]):.2f} dlzka {np.mean(self.dlzka[-o:]):.0f}"
+              f"r_lovec {np.mean(self.r_lovec[-o:]):.3f} r_korist {np.mean(self.r_korist[-o:]):.3f}")        
 #Trieda pre samotne prostredie na vykonavanie simulacie
 class Prostredie:
     def __init__(self, parametre: Parametre):
         self.parametre = parametre
-        self.generator_nahodnych_cisiel = np.random.default_rng(parametre.seed)
+        self.rng = np.random.default_rng(parametre.seed)
         self.tick = 0
         self.agents =[]
         self.pocet_lovec = self.parametre.n_lovec 
         self.pocet_obet = self.parametre.n_obet
         self.pocet_lucov = self.parametre.n_luce
         self.FOV = self.parametre.fov
+        self.stat = Statistika()
+        self.epizoda = 0
+        self.rozlozenie_prostredia = self.generacia_prostredia() 
+        self.vyska, self.sirka = self.rozlozenie_prostredia.shape
+        self.posledny_koniec = ""
+        self.vytvor_agentov()
         self.reset()
     
     def generacia_prostredia(self):
@@ -40,37 +94,54 @@ class Prostredie:
 
         
         return np.array(gen.grid,dtype=int)
-        
 
+    def vytvor_agentov(self):
+        fov = math.radians(self.FOV)
+        self.agents = []
+        for i in range(self.pocet_lovec + self.pocet_obet):
+            trieda = agenti.Lovec if i < self.pocet_lovec else agenti.Korist
+            self.agents.append(trieda((0.5,0.5), uhol=0.0, vyska=self.vyska, sirka=self.sirka,
+                                      fov = self.FOV, n_luce=self.pocet_lucov))
+        self.lovci = [a for a in self.agents if isinstance(a,agenti.Lovec)]    
+        self.obete = [a for a in self.agents if isinstance(a,agenti.Korist)]
+        self.makro = {agenti: Makro() for agenti in self.agents} 
+
+    def vyber_pozicie(self, volne):
+        for _ in range(100):
+            poz = volne[self.rng.choice(len(volne), len(self.agents), replace=False)]
+            if all(np.hypot(*(poz[i] - poz[j])) >= MIN_VZ_STARTU
+                for i in range(len(poz)) for j in range( i +1, len(poz))):
+                    break
+        return poz        
     def reset(self):
         self.generator_nahodnych_cisiel = np.random.default_rng(self.parametre.seed)
        
-        
-        self.rozlozenie_prostredia = self.generacia_prostredia() 
-        self.vyska, self.sirka = self.rozlozenie_prostredia.shape
+        self.posledna_odozva = None
         #Vytvaranie Prostredia s grid tematikou 
-        self.tick = 0
         #Podľa celkového počtu agentov vyberie tabulku nulových polií pomoocu argwhere teraz tam je 2, pretoze testujem custom spawn v strede
-        pocet_agentov = self.pocet_lovec + self.pocet_obet
-        nulove_polia = np.argwhere(self.rozlozenie_prostredia == 0)
-        indexy_buniek = self.generator_nahodnych_cisiel.choice(len(nulove_polia),pocet_agentov,False)
-
-        uhlik = 0#math.pi/2#Štartovací uhol pre agenta v tomto pripade sa každý agent pozerá dole. Všetky uhly sú v radianoch, lebo math.sin, math.cos pracuju s nimi. V buducnosti je možne...
+        #math.pi/2#Štartovací uhol pre agenta v tomto pripade sa každý agent pozerá dole. Všetky uhly sú v radianoch, lebo math.sin, math.cos pracuju s nimi. V buducnosti je možne...
         #Spraviť nahodné uhly nech im to da od 0 - math.pi * 2
-        for poradie,indexy in enumerate(indexy_buniek):
-            pozicia = tuple((nulove_polia[indexy]+0.5).tolist())
-            if poradie < self.pocet_lovec:
-                self.agents.append(agenti.Lovec(pozicia,uhol=uhlik,vyska = self.vyska,sirka =self.sirka,fov = self.FOV, n_luce=self.pocet_lucov))
-            else:
-                self.agents.append(agenti.Korist(pozicia,uhol=uhlik,vyska = self.vyska,sirka =self.sirka,fov = self.FOV, n_luce=self.pocet_lucov))
+        if not self.parametre.pevne_bludisko:
+            self.rozlozenie_prostredia = self.generacia_prostredia()
+        self.tick = 0
+        volne = np.argwhere(self.rozlozenie_prostredia == 0) +0.5
+        for agenti, poz in zip(self.agents, self.vyber_pozicie(volne)):
+            agenti.pozicia = (float(poz[0]), float(poz[1]))
+            agenti.uhol_agent = float(self.rng.integers(0,4)) * math.pi/2
+            agenti.zivot = True
+            agenti.reset_pamate(self.vyska, self.sirka)
+            self.makro[agenti] = Makro()
 
-    
+
+    def pripoj_siete(self,**kw):
+        for agent in self.agents:
+            pozorovanie = self.range_agentov(agent)
+            dim = len(agent.vektor_neuronovej(pozorovanie))
+            agent.pripoj_ppo(dim,**kw)
     def range_agentov(self,agent):
         visible=[]
         pozorovatelia = []
 
-       
-        
         pocet_rays = self.pocet_lucov
         y_agent,x_agent = agent.pozicia
         vy,vx,hy,hx = y_agent, x_agent,y_agent,x_agent 
@@ -81,15 +152,15 @@ class Prostredie:
         distH,distV = 1000000,1000000
          
         for agentos in self.agents:
-            if agentos == agent or not agentos.zivot:
+            if agentos is agent or not agentos.zivot:
                 continue
             else:    
                 y_agentos, x_agentos = agentos.pozicia
-                delta_wy = (math.floor(y_agentos)) - y_agent
-                delta_wx = (math.floor(x_agentos)) - x_agent
-                w2= delta_wy**2 + delta_wx**2
+                dy = (math.floor(y_agentos)) - y_agent
+                dx = (math.floor(x_agentos)) - x_agent
+                w2= dy**2 + dx**2
             
-            pozorovatelia.append((agentos,delta_wy,delta_wx,w2))
+            pozorovatelia.append((agentos,dy,dx,w2))
        
         fov = math.radians(self.FOV)
         for i in range(pocet_rays):
@@ -104,7 +175,8 @@ class Prostredie:
                 offset = -fov / 2 + i * fov / (pocet_rays - 1)
                 
             uhol_luca = uhol + offset
-            delta_y,delta_x = math.sin(uhol_luca) * 5, math.cos(uhol_luca) * 5  
+            ux,uy = math.cos(uhol_luca), math.sin(uhol_luca)
+            delta_y,delta_x = uy * 5, ux * 5  
 
              
             #Horizontalne luce  
@@ -174,17 +246,16 @@ class Prostredie:
                     ray_x=vx
                     ray_y=vy
                     final_distance = distV
-                    final_distance = max(0, final_distance - agent.polomer)
                     oznacenie = pomocne_oznacenie_v
             else:# distH <distV
                     ray_x=hx
                     ray_y=hy    
                     final_distance = distH
-                    final_distance = max(0, final_distance - agent.polomer)
+                    
                     oznacenie = pomocne_oznacenie_h
 
-            for agentos, delta_wy, delta_wx, w2 in pozorovatelia:
-                tc = delta_wy * delta_y + delta_wx * delta_x  
+            for agentos, dy, dx, w2 in pozorovatelia:
+                tc = dy * uy + dx * ux 
                 if tc <=0:
                     continue
                 h2 = w2 - tc**2
@@ -196,49 +267,90 @@ class Prostredie:
                     final_distance = t
                     oznacenie = agentos.trieda
 
+            final_distance = max(0.0, final_distance - agent.polomer)
             if final_distance > agent.range:
                     oznacenie =0
-                    final_distance = 0
+                    final_distance = agent.range
 
 
             visible.append((oznacenie,final_distance))           
             #https://www.youtube.com/watch?v=gYRrGTC7GtA&t=376s tutorial, pri nechapani bola vyuzita AI
 
         return visible
+    def je_volna(self,bunka):
+        by,bx = math.floor(bunka[0]), math.floor(bunka[1])
+        return (0 <= by < self.vyska and 0 <= bx < self.sirka
+                and self.rozlozenie_prostredia[by][bx] != 1)
+    def chyba_uhla(self, agent,m):
+        return(m.cielovy_uhol - agent.uhol_agent + math.pi) % (2 * math.pi) - math.pi
 
-    def zapis(self,agent):
-           y_agenta, x_agenta = agent.pozicia
-           i = agent.i
-           agent.kratkodoba_pamat[i] = (y_agenta,x_agenta)
-           agent.i = (i + 1 )%3      
-    def zapis_navstev(self,agent):
-         y_agenta,x_agenta = agent.pozicia    
-         bunka_y,bunka_x = int(y_agenta), int(x_agenta)
-         agent.dlhodoba_pamat[bunka_y,bunka_x] +=1       
-    def krok(self):
-        #Faza 1 - Prejde pole vytvorených agentov a načíta pozorovanie pre nich a ich reakcie.
-        rozhodnutia = []
-        for agent in self.agents:
-            pozorovanie = self.range_agentov(agent)
-            agent.protivnik_zhliadnut(pozorovanie)
-            akcia = agent.rozhodnutie(pozorovanie)
-            rozhodnutia.append((agent,akcia))
-            #print("Agent:",type(agent).__name__,"\n","Príkaz v kodovom tvare:",akcia,"\n""Pozicia:",agent.pozicia) 
-        #Faza 2 - Sprav skontroluje akciu jednotlivého agenta a či je legalna 
-        for agent, akcia in rozhodnutia: 
-            self.sprav(agent,akcia)
-            self.zapis(agent), self.zapis_navstev(agent),
-        self.tick +=1
+    def cielovy_uhol(self,agent, posun):
+        k = round(agent.uhol_agent / (math.pi/2))
+        return ((k + posun)%4)* math.pi/2
+
+    def cielova_bunka(self,agent):
+        k = round(agent.uhol_agent/ (math.pi/2)) % 4
+        dy,dx = SMERY[k]
+        return (math.floor(agent.pozicia[0])+ dy + 0.5, math.floor(agent.pozicia[1])+ dx + 0.5)
+
+    def dosiahol_miesto(self, agent,m):
+        k = round(agent.uhol_agent/ (math.pi/2)) % 4
+        dy,dx = SMERY[k]
+
+        return (m.miesto_konca[0] - agent.pozicia[0]) * dy + (m.miesto_konca[1] - agent.pozicia[1]) * dx <=0.0
+    
+    def volny(self,m):
+        return m.cielovy_uhol is None and m.miesto_konca is None
+
+    def rezim(self, m):
+        if m.cielovy_uhol is not None:
+            return Rezim.OTOCENIE
+        if m.miesto_konca is not None:
+            return Rezim.DOPREDU
+        return Rezim.STOJ
+    
+    def posun_makra(self,agent,m):
+        if m.cielovy_uhol is not None and abs(self.chyba_uhla(agent,m)) < EPS_UHOL:
+            m.cielovy_uhol = None
+        if m.miesto_konca is not None and self.dosiahol_miesto(agent,m):
+            m.miesto_konca = None
+        if not self.volny(m):
+            m.tiky += 1
+            if m.tiky > MAX_TIKOV_AKCIE:
+                m.cielovy_uhol = m.miesto_konca = None
+
+    def zacni(self, agent, m, akcia):
+        m.cielovy_uhol = m.miesto_konca = None
+        m.tiky = 0
+        m.faktor_v = {P.SPOMAL: 0.5, P.ZRYCHLI: 2.0}.get(akcia, 1.0)
+
+        if akcia in (P.DOPREDU, P.SPOMAL, P.ZRYCHLI):
+            cielova = self.cielova_bunka(agent)
+            if not self.je_volna(cielova):
+                return Odozva.NELEGALNE
+            m.miesto_konca = cielova
+        elif akcia is P.VLAVO:
+            m.cielovy_uhol = self.cielovy_uhol(agent, -1)
+        elif akcia is P.VPRAVO:
+            m.cielovy_uhol = self.cielovy_uhol(agent,+1)
+        elif akcia is P.OTOCENIE180:
+            m.cielovy_uhol = self.cielovy_uhol(agent,2)
+        elif akcia is P.UTOK:
+            return Odozva.UTOK_POKUS if isinstance(agent, agenti.Lovec) else Odozva.NELEGALNE                               
+        return Odozva.OK
+    
+    
 
         
     
-    def rychlosti(self,agent, akcia):
-        P = agenti.Agenti.Pohyb
-        if akcia == P.Dopredu.value:
-             return agent.v_max, 0.0
-        if akcia == P.OtocenieKUhlu.value:
-             return 0.0, max(-agent.w_max, min(agent.w_max, agent.chyba_uhla()))
-        raise ValueError(f"Nepoznám chuju: {akcia}")
+    def rychlosti(self,agent, m):
+        rezim = self.rezim
+        if rezim == Rezim.DOPREDU:
+             return agent.v_max * m.faktor_v, 0.0
+        if rezim == Rezim.OTOCENIE:
+             return 0.0, max(-agent.w_max, min(agent.w_max, self.chyba_uhla(agent,m)))
+        return 0.0,0.0
+        
     
     def integruj(self, agent, v,w):
          y_agent, x_agent = agent.pozicia
@@ -268,23 +380,112 @@ class Prostredie:
                              y_agent += dy / d *(r-d)
                              x_agent += dx/ d * (r-d)
          return y_agent,x_agent   
-               
-    def sprav(self, agent, action): 
-        v,w = 0,0
-        v,w = self.rychlosti(agent, action)
-        y_agent,x_agent = self.integruj(agent, v,w)
-        #print(type(agent).__name__, agent.uhol_agent, action)
-        y_agent,x_agent = self.vytlac_zo_steny(y_agent,x_agent,agent.polomer)
+    
+    def pohyb(self,agent,m):
+        v,w = self.rychlosti(agent,m)
+        y,x = self.integruj(agent,v,w)
+        y2,x2 = self.vytlac_zo_steny(y,x,agent.polomer)
+        if not self.je_volna((y2,x2)):
+            m.cielovy_uhol = m.miesto_konca = None
+            return Odozva.NARAZ
+        agent.pozicia = (y2,x2)
+        return Odozva.NARAZ if math.hypot(y2-y,x2-x) > 1e-6 else Odozva.OK         
+
+    def vyhodnot_utoky(self,odozvy):
+        chytene = set()
+        for lovec in self.lovci:
+            if lovec.zivot and odozvy[lovec] is Odozva.UTOK_POKUS:
+                ciel,dmin = None, DOSAH_UTOKU
+                for o in self.obete:
+                    if o.zivot and o not in chytene:
+                        d = math.hypot(lovec.pozicia[0]- o.pozicia[0], lovec.pozicia[1]-o.pozicia[1])
+                        if d <= dmin:
+                            ciel, dmin = o, d
+                if ciel is None:
+                    odozvy[lovec] = Odozva.UTOK_MIMO
+                else:
+                    odozvy[lovec] = Odozva.UTOK_OK
+                    chytene.add(ciel)
+        return chytene
+
+    def odmena(self,agent,odozva,chyteny):
+        r = PENALIZACIA.get(odozva,0.0)
+        if isinstance(agent, agenti.Lovec):
+            r += R_KROK_LOVEC
+            if odozva is Odozva.UTOK_OK:
+                r += R_CHYTENIE
+            elif odozva is Odozva.UTOK_MIMO:
+                r += R_UTOK_MIMO
+        else:
+            r += R_KROK_KORIST
+            if chyteny:
+                r += R_CHYTENA
+        return r
         
-             
-        if self.rozlozenie_prostredia[math.floor(y_agent)][math.floor(x_agent)] == 1:
-           return
-        
-        agent.pozicia = (y_agent,x_agent)
-        
-        
-        
+    def vnimaj_vsetkych(self):
+        for agent in self.agents:
+            if agent.zivot:
+                agent.pozorovanie = self.range_agentov(agent)
+                agent.protivnik_zhliadnut(agent.pozorovanie)
+                agent.zapis_kratko()
+                agent.zapis_dlho()
+
+    def rozhodni_volnych(self):
+        odozvy = {agent: Odozva.OK for agent in self.agents}
+        for agent in self.agents:
+            if not agent.zivot:
+                continue
+            m = self.makro[agent]
+            self.posun_makra(agent,m)
+            if self.volny(m):
+                if m.ma_prechod:
+                    agent.zapis_prechod(m.r_acc, False)
+                akcia = agent.rozhodni(agent.pozorovanie)
+                odozvy[agent] = self.zacni(agent,m,akcia)
+                m.r_acc, m.ma_prechod = 0.0, agent.uci_sa
+        return odozvy
                     
        
-                              
-        
+    def krok(self):
+        #Faza 1 - Prejde pole vytvorených agentov a načíta pozorovanie pre nich a ich reakcie.
+        zive = [agent for agent in self.agents if agent.zivot]
+        self.vnimaj_vsetkych()
+        odozvy = self.rozhodni_volnych()
+
+        for agent in zive:
+             if odozvy[agent] is Odozva.OK:
+                 odozvy[agent] = self.pohyb(agent,self.makro[agent])
+
+        chytene = self.vyhodnot_utoky(odozvy)
+        for agent in zive:
+            agent.posledna_odozva = odozvy[agent]
+
+        for o in chytene:
+             o.zivot = False
+        self.tick += 1
+        koniec = (not any(o.zivot for o in self.obete)) or self.tick >= MAX_TIKOV
+
+        for agent in zive:
+            m = self.makro[agent]
+            r = self.odmena(agent, odozvy[agent], agent in chytene)
+            agent.suma_r +=r
+            m.r_acc += r
+            if (koniec or agent in chytene) and m.ma_prechod:
+                agent.zapis_prechod(m.r_acc, True)
+                m.ma_prechod = False
+
+        if koniec:
+            if chytene:
+                self.posledny_koniec = "Chytená"
+            elif not any(o.zivot for o in self.obete):
+                self.posledny_koniec = "ŽIADNA Korisť"
+            else:
+                self.posledny_koniec = f"LIMIT {MAX_TIKOV}TIKOV"
+            podiel = sum(not o.zivot for o in self.obete) / max(1,len(self.obete))   
+            self.stat.pridaj(podiel,self.tick,
+                              sum(a.suma_r for a in self.lovci), sum(a.suma_r for a in self.obete))  
+            self.epizoda += 1
+            if self.epizoda % 100 == 0:
+                self.stat.vypis(self.epizoda)
+            self.reset() 
+             
