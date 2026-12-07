@@ -487,5 +487,12 @@ class Prostredie:
             self.epizoda += 1
             if self.epizoda % 100 == 0:
                 self.stat.vypis(self.epizoda)
+
+            if self.epizoda % 10 == 0:
+                for agent in self.agents:   
+                    print(type(agent).__name__, dict(zip([a.name for a in agent.AKCIE], agent.pocty_akcii)))
+            for agent in self.agents:
+                agent.pocty_akcii[:]= 0
+                 
             self.reset() 
              

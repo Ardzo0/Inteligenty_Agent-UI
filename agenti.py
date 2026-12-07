@@ -44,6 +44,7 @@ class Agenti:
         self.mierka_pohybu = (self.dlzka_bufferu-1)*self.v_max_zaklad
         self.OKNO = 2
         self.uci_sa = True
+        self.pocty_akcii = np.zeros(len(self.AKCIE), dtype=int)
         self.reset_pamate(vyska,sirka)
         
     def pripoj_ppo(self, vektor_dimenzie, **kw):
