@@ -19,6 +19,7 @@ MIN_VZ_STARTU = 5.0
 R_KROK_LOVEC, R_CHYTENIE, R_UTOK_MIMO = -0.001,1.0,-0.02
 R_KROK_KORIST, R_CHYTENA = 0.001, -1.0
 
+#TODO Treba pozrieť bugy v pohybe, kedze to nefunguje a každa akcia nebola ani raz spravena
 class Odozva(Enum):
     OK = auto()
     NELEGALNE = auto()
@@ -101,7 +102,7 @@ class Prostredie:
         for i in range(self.pocet_lovec + self.pocet_obet):
             trieda = agenti.Lovec if i < self.pocet_lovec else agenti.Korist
             self.agents.append(trieda((0.5,0.5), uhol=0.0, vyska=self.vyska, sirka=self.sirka,
-                                      fov = self.FOV, n_luce=self.pocet_lucov))
+                                      fov = fov, n_luce=self.pocet_lucov))
         self.lovci = [a for a in self.agents if isinstance(a,agenti.Lovec)]    
         self.obete = [a for a in self.agents if isinstance(a,agenti.Korist)]
         self.makro = {agenti: Makro() for agenti in self.agents} 
@@ -125,12 +126,12 @@ class Prostredie:
             self.rozlozenie_prostredia = self.generacia_prostredia()
         self.tick = 0
         volne = np.argwhere(self.rozlozenie_prostredia == 0) +0.5
-        for agenti, poz in zip(self.agents, self.vyber_pozicie(volne)):
-            agenti.pozicia = (float(poz[0]), float(poz[1]))
-            agenti.uhol_agent = float(self.rng.integers(0,4)) * math.pi/2
-            agenti.zivot = True
-            agenti.reset_pamate(self.vyska, self.sirka)
-            self.makro[agenti] = Makro()
+        for agent, poz in zip(self.agents, self.vyber_pozicie(volne)):
+            agent.pozicia = (float(poz[0]), float(poz[1]))
+            agent.uhol_agent = float(self.rng.integers(0,4)) * math.pi/2
+            agent.zivot = True
+            agent.reset_pamate(self.vyska, self.sirka)
+            self.makro[agent] = Makro()
 
 
     def pripoj_siete(self,**kw):
@@ -155,9 +156,8 @@ class Prostredie:
             if agentos is agent or not agentos.zivot:
                 continue
             else:    
-                y_agentos, x_agentos = agentos.pozicia
-                dy = (math.floor(y_agentos)) - y_agent
-                dx = (math.floor(x_agentos)) - x_agent
+                dy = agentos.pozicia[0] - y_agent
+                dx = agentos.pozicia[1] - x_agent
                 w2= dy**2 + dx**2
             
             pozorovatelia.append((agentos,dy,dx,w2))
@@ -174,7 +174,7 @@ class Prostredie:
             else:
                 offset = -fov / 2 + i * fov / (pocet_rays - 1)
                 
-            uhol_luca = uhol + offset
+            uhol_luca = uhol + agent.alfa[i]
             ux,uy = math.cos(uhol_luca), math.sin(uhol_luca)
             delta_y,delta_x = uy * 5, ux * 5  
 
@@ -344,7 +344,7 @@ class Prostredie:
         
     
     def rychlosti(self,agent, m):
-        rezim = self.rezim
+        rezim = self.rezim(m)
         if rezim == Rezim.DOPREDU:
              return agent.v_max * m.faktor_v, 0.0
         if rezim == Rezim.OTOCENIE:
@@ -441,6 +441,7 @@ class Prostredie:
                 if m.ma_prechod:
                     agent.zapis_prechod(m.r_acc, False)
                 akcia = agent.rozhodni(agent.pozorovanie)
+                agent.pocty_akcii[agent.a] +=1
                 odozvy[agent] = self.zacni(agent,m,akcia)
                 m.r_acc, m.ma_prechod = 0.0, agent.uci_sa
         return odozvy
@@ -490,9 +491,9 @@ class Prostredie:
 
             if self.epizoda % 10 == 0:
                 for agent in self.agents:   
-                    print(type(agent).__name__, dict(zip([a.name for a in agent.AKCIE], agent.pocty_akcii)))
+                    print(type(agent).__name__, dict(zip([a.name for a in agent.AKCIE], agent.pocty_akcii.tolist())))
             for agent in self.agents:
                 agent.pocty_akcii[:]= 0
-                 
+
             self.reset() 
              

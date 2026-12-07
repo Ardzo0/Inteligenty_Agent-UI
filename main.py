@@ -99,7 +99,7 @@ def stopa_pozicia(agent):
     s = np.asarray(s, dtype=float).ravel()
     if s.size != 2 or s[0] < 0:
         return None
-    return float(s[0], float(s[1]))
+    return float(s[0]), float(s[1])
 
 class Pohlad:
     def __init__(self,pr):
@@ -183,7 +183,7 @@ class Pohlad:
             if s is not None:
                 stopa[i] = (s[1] - 0.5, s[0]-0.5)
                 hrany_stopy.append(to_rgba(self.farby[i], float(np.exp(-agent.vek_informacie/50.0))))
-                if agent.vidim_protovnika:
+                if agent.vidim_protivnika:
                     self.cary[i].set_data([px,s[1]-0.5], [py, s[0]-0.5])
                 else:
                     self.cary[i].set_data([],[])
@@ -201,8 +201,8 @@ class Pohlad:
             text = f"{akcia}\n{rezim.name}"
             if odoz in PROBLEMY or odoz in UTOKY:
                 text += f" {odoz.name}"
-                self.popisy[i].set_position((px,py -0.7))
-                self.popisy[i].set_text(text)
+            self.popisy[i].set_position((px,py -0.7))
+            self.popisy[i].set_text(text)
 
         self.telo.set_offsets(poz)
         self.bodka.set_offsets(poz + np.array([0.45, -0.45]))
@@ -246,9 +246,9 @@ try:
                 prostredie.krok()
         if prostredie.epizoda != posledna_ep:
             posledna_ep, zobraz_koniec = prostredie.epizoda, 40
-            zobraz_koniec = max(0, zobraz_koniec - 1)
-            pohlad.aktualizuj(prostredie.posledny_koniec if zobraz_koniec else "")
-            plt.pause(0.03 if stav["kroky"] == 1 else 0.001)
+        zobraz_koniec = max(0, zobraz_koniec - 1)
+        pohlad.aktualizuj(prostredie.posledny_koniec if zobraz_koniec else "")
+        plt.pause(0.03 if stav["kroky"] == 1 else 0.001)
 
         if stav["uloz"] or prostredie.epizoda // ULOZ_KAZDYCH > posledne_ulozenie:
             posledne_ulozenie = prostredie.epizoda // ULOZ_KAZDYCH
